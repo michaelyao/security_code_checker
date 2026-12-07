@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sesames — Security Codes</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#1d2330; --muted:#6b7280; --accent:#ff7a00; --border:#e3e6eb; --ok:#16a34a; --err:#dc2626; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --card:#1b2027; --fg:#e8eaed; --muted:#9aa3af; --border:#2c333d; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding:24px 16px; }
+  main { max-width:640px; margin:0 auto; }
+  h1 { font-size:1.3rem; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 20px; font-size:.9rem; }
+  button { font:inherit; cursor:pointer; border-radius:8px; border:1px solid var(--border); background:var(--card); color:var(--fg); padding:8px 14px; }
+  #refresh { background:var(--accent); color:#fff; border:none; padding:12px 22px; font-weight:600; font-size:1rem; }
+  #refresh:disabled { opacity:.6; cursor:wait; }
+  #status { color:var(--muted); margin:14px 0; min-height:1.5em; }
+  #status.err { color:var(--err); }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:12px; }
+  .row { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .code { font:700 1.8rem/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:.12em; }
+  .copy { display:inline-flex; align-items:center; gap:6px; padding:6px 10px; }
+  .copy svg { width:18px; height:18px; }
+  .copy.done { color:var(--ok); border-color:var(--ok); }
+  .meta { color:var(--muted); font-size:.88rem; margin-top:8px; word-break:break-word; }
+  .meta b { color:var(--fg); font-weight:600; }
+  dialog { border:1px solid var(--border); border-radius:12px; background:var(--card); color:var(--fg); padding:20px; width:min(360px, 90vw); }
+  dialog::backdrop { background:rgba(0,0,0,.45); }
+  dialog input { width:100%; font:inherit; padding:10px; margin:10px 0; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--fg); }
+  .dlg-err { color:var(--err); font-size:.88rem; min-height:1.3em; }
+  .actions { display:flex; justify-content:flex-end; gap:8px; }
+  .brand { display:block; height:44px; width:auto; margin:0 0 14px; }
+</style>
+</head>
+<body>
+<main>
+  <img class="brand" src="/static/logo.svg" alt="Sesames">
+  <h1>Seeking Alpha Security Codes</h1>
+  <p class="sub">Forwarded emails received in the last <span id="mins">10</span> minutes<span id="fwd"></span>.</p>
+  <button id="refresh">Refresh</button>
+  <div id="status"></div>
+  <div id="list"></div>
+</main>
+
+<dialog id="tokenDlg">
+  <form id="tokenForm" method="dialog">
+    <strong>Enter your 12-character access token</strong>
+    <input id="tokenInput" type="password" autocomplete="current-password" maxlength="12" style="text-transform:uppercase" required>
+    <div class="dlg-err" id="tokenErr"></div>
+    <div class="actions">
+      <button type="button" id="tokenCancel">Cancel</button>
+      <button type="submit" style="background:var(--accent);color:#fff;border:none">Submit</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const copyIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const checkIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6 9 17l-5-5"/></svg>';
+
+function setStatus(msg, err=false) { $('status').textContent = msg; $('status').className = err ? 'err' : ''; }
+
+function askToken() {
+  return new Promise(resolve => {
+    const dlg = $('tokenDlg');
+    $('tokenErr').textContent = ''; $('tokenInput').value = '';
+    const done = ok => { $('tokenForm').onsubmit = null; $('tokenCancel').onclick = null; dlg.close(); resolve(ok); };
+    $('tokenCancel').onclick = () => done(false);
+    $('tokenForm').onsubmit = async e => {
+      e.preventDefault();
+      const r = await fetch('/api/login', { method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ token: $('tokenInput').value }) });
+      if (r.ok) done(true); else $('tokenErr').textContent = 'Invalid token';
+    };
+    dlg.showModal(); $('tokenInput').focus();
+  });
+}
+
+async function copyCode(code, btn) {
+  try { await navigator.clipboard.writeText(code); }
+  catch { const t = document.createElement('textarea'); t.value = code; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
+  btn.classList.add('done'); btn.innerHTML = checkIcon + 'Copied';
+  setTimeout(() => { btn.classList.remove('done'); btn.innerHTML = copyIcon + 'Copy'; }, 1500);
+}
+
+function render(data) {
+  $('mins').textContent = data.lookbackMinutes;
+  $('fwd').textContent = data.forwarders && data.forwarders.length ? ' from ' + data.forwarders.join(', ') : '';
+  const list = $('list'); list.replaceChildren();
+  if (data.forwarders && !data.forwarders.length) { setStatus('This token has no forwarder emails assigned yet. Ask the admin to assign one.', true); return; }
+  if (!data.items.length) { setStatus(`No matching emails in the last ${data.lookbackMinutes} minutes. (checked ${new Date(data.fetchedAt).toLocaleTimeString()})`); return; }
+  setStatus(`${data.items.length} email(s) found — checked ${new Date(data.fetchedAt).toLocaleTimeString()}`);
+  for (const it of data.items) {
+    const card = document.createElement('div'); card.className = 'card';
+    const row = document.createElement('div'); row.className = 'row';
+    const code = document.createElement('span'); code.className = 'code'; code.textContent = it.code || '(no code found)';
+    row.append(code);
+    if (it.code) {
+      const b = document.createElement('button'); b.className = 'copy'; b.title = 'Copy code';
+      b.innerHTML = copyIcon + 'Copy'; b.onclick = () => copyCode(it.code, b); row.append(b);
+    }
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const when = it.received ? new Date(it.received).toLocaleString() : 'unknown';
+    for (const [k, v] of [['From', it.from], ['Received', when], ['Subject', it.subject]]) {
+      const line = document.createElement('div'); const b = document.createElement('b');
+      b.textContent = k + ': '; line.append(b, document.createTextNode(v || '')); meta.append(line);
+    }
+    card.append(row, meta); list.append(card);
+  }
+}
+
+async function refresh() {
+  const btn = $('refresh'); btn.disabled = true; setStatus('Checking Gmail…');
+  try {
+    let r = await fetch('/api/codes');
+    if (r.status === 401) {
+      if (!(await askToken())) { setStatus('Token required.', true); return; }
+      r = await fetch('/api/codes');
+    }
+    const data = await r.json();
+    if (!r.ok) { setStatus('Error: ' + (data.error || r.status), true); return; }
+    render(data);
+  } catch (e) { setStatus('Error: ' + e.message, true); }
+  finally { btn.disabled = false; }
+}
+$('refresh').onclick = refresh;
+</script>
+</body>
+</html>

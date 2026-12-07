@@ -1,0 +1,11 @@
+services:
+  app:
+    build: .
+    image: security-code-checker
+    restart: always
+    ports:
+      - "${HOST_PORT:-8091}:8080"
+    env_file: .env
+    volumes:
+      - ./gog-data:/gog
+      - ./app-data:/data

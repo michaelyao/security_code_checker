@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sesames — Admin</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#1d2330; --muted:#6b7280; --accent:#ff7a00; --border:#e3e6eb; --ok:#16a34a; --err:#dc2626; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --card:#1b2027; --fg:#e8eaed; --muted:#9aa3af; --border:#2c333d; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding:24px 16px; }
+  main { max-width:960px; margin:0 auto; }
+  header { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:16px; }
+  h1 { font-size:1.3rem; margin:0; }
+  h2 { font-size:1.05rem; margin:0 0 4px; }
+  .hint { color:var(--muted); font-size:.85rem; margin:0 0 12px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:16px; }
+  input, select { font:inherit; padding:8px 10px; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--fg); }
+  button { font:inherit; cursor:pointer; border-radius:8px; border:1px solid var(--border); background:var(--card); color:var(--fg); padding:7px 12px; }
+  button.primary { background:var(--accent); color:#fff; border:none; font-weight:600; }
+  button.danger { color:var(--err); border-color:var(--err); }
+  button.done { color:var(--ok); border-color:var(--ok); }
+  form.inline { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:6px; }
+  form.inline input { flex:1 1 180px; }
+  form.inline select { flex:1 1 220px; }
+  #login { max-width:340px; margin:60px auto; }
+  #login input { width:100%; margin-bottom:10px; }
+  .err { color:var(--err); font-size:.9rem; min-height:1.3em; }
+  .tablewrap { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--border); vertical-align:middle; }
+  th { color:var(--muted); font-weight:600; font-size:.85rem; }
+  .token { font:600 .98rem ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing:.05em; white-space:nowrap; }
+  .muted { color:var(--muted); font-size:.85rem; }
+  .btns { display:flex; gap:6px; flex-wrap:wrap; }
+  .copy { padding:4px 8px; margin-left:6px; }
+  .copy svg { width:15px; height:15px; vertical-align:-3px; }
+  .label-input { width:100%; min-width:120px; padding:5px 8px; }
+  .emails { font-size:.88rem; }
+  .emails span { display:inline-block; background:var(--bg); border:1px solid var(--border); border-radius:999px; padding:1px 8px; margin:2px 4px 2px 0; }
+  td select { max-width:260px; }
+  .brand { display:block; height:44px; width:auto; margin:0 0 14px; }
+</style>
+</head>
+<body>
+<main>
+  <img class="brand" src="/static/logo.svg" alt="Sesames">
+  <div id="login" class="card" hidden>
+    <h1 style="margin-bottom:14px">Admin login</h1>
+    <form id="loginForm">
+      <input id="user" placeholder="Username" autocomplete="username" required>
+      <input id="pass" type="password" placeholder="Password" autocomplete="current-password" required>
+      <button class="primary" type="submit" style="width:100%">Log in</button>
+      <div class="err" id="loginErr"></div>
+    </form>
+  </div>
+
+  <div id="console" hidden>
+    <header>
+      <h1>Admin console</h1>
+      <button id="logout">Log out</button>
+    </header>
+    <div class="err" id="globalErr"></div>
+
+    <section class="card">
+      <h2>Tokens</h2>
+      <p class="hint">A token is what a person enters on the main page. They see codes forwarded from every email assigned to it.</p>
+      <form id="tokenForm" class="inline">
+        <input id="tokenLabel" placeholder="Label (e.g. who will use it)">
+        <button class="primary" type="submit">Create token</button>
+      </form>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Token</th><th>Label</th><th>Assigned emails</th><th>Created</th><th></th></tr></thead>
+          <tbody id="tokenRows"></tbody>
+        </table>
+        <p class="muted" id="tokenEmpty" hidden>No tokens yet.</p>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Forwarder emails</h2>
+      <p class="hint">Addresses that forward Seeking Alpha codes to the inbox. Each one is assigned a token.</p>
+      <form id="emailForm" class="inline">
+        <input id="email" type="email" placeholder="Forwarder email" required>
+        <input id="note" placeholder="Note (optional)">
+        <select id="emailToken" aria-label="Token"></select>
+        <button class="primary" type="submit">Add email</button>
+      </form>
+      <div class="err" id="emailErr"></div>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Email</th><th>Token</th><th>Note</th><th>Created</th><th></th></tr></thead>
+          <tbody id="emailRows"></tbody>
+        </table>
+        <p class="muted" id="emailEmpty" hidden>No forwarder emails yet.</p>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const copyIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+let tokens = [];
+
+async function api(method, url, body) {
+  const r = await fetch(url, { method, headers: body ? {'Content-Type':'application/json'} : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && !url.endsWith('/login')) { showLogin(); throw new Error('login required'); }
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
+const showErr = msg => { $('globalErr').textContent = msg || ''; };
+async function act(fn) { showErr(''); try { await fn(); } catch (e) { if (e.message !== 'login required') showErr(e.message); } }
+
+function showLogin() { $('console').hidden = true; $('login').hidden = false; $('user').focus(); }
+function showConsole() { $('login').hidden = true; $('console').hidden = false; }
+
+async function copy(text, btn) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }
+  btn.classList.add('done'); setTimeout(() => btn.classList.remove('done'), 1200);
+}
+function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
+function button(label, cls, onclick) { return el('button', { type:'button', className: cls || '', textContent: label, title: label, onclick }); }
+function confirmButton(label, cls, onConfirm) {
+  let armed = false; const b = button(label, cls, async () => {
+    if (!armed) { armed = true; b.textContent = 'Confirm?'; setTimeout(() => { armed = false; b.textContent = label; }, 3000); return; }
+    await act(onConfirm);
+  }); return b;
+}
+function tokenOptionText(t) { return t.token + (t.label ? ' — ' + t.label : ''); }
+function tokenSelect(selectedId, includeNew) {
+  const s = el('select');
+  if (includeNew) s.append(el('option', { value: 'new', textContent: '＋ Generate new token' }));
+  for (const t of tokens) s.append(el('option', { value: String(t.id), textContent: tokenOptionText(t) }));
+  if (selectedId != null) s.value = String(selectedId);
+  return s;
+}
+
+function renderTokens() {
+  const tb = $('tokenRows'); tb.replaceChildren(); $('tokenEmpty').hidden = tokens.length > 0;
+  for (const t of tokens) {
+    const cp = el('button', { type:'button', className:'copy', title:'Copy token', innerHTML: copyIcon });
+    cp.onclick = () => copy(t.token, cp);
+    const label = el('input', { className:'label-input', value: t.label, placeholder:'(no label)' });
+    const saveLabel = () => { if (label.value.trim() !== t.label) act(async () => { await api('PATCH', `/api/admin/tokens/${t.id}`, { label: label.value }); await load(); }); };
+    label.onchange = saveLabel; label.onkeydown = e => { if (e.key === 'Enter') label.blur(); };
+    const emails = el('div', { className:'emails' });
+    if (t.emails.length) t.emails.forEach(e => emails.append(el('span', { textContent: e })));
+    else emails.append(el('span', { className:'muted', textContent:'none' }));
+    tb.append(el('tr', {},
+      el('td', {}, el('span', { className:'token', textContent: t.token }), cp),
+      el('td', {}, label),
+      el('td', {}, emails),
+      el('td', { className:'muted', textContent: new Date(t.createdAt).toLocaleString() }),
+      el('td', {}, el('div', { className:'btns' },
+        confirmButton('Regenerate', '', async () => { await api('POST', `/api/admin/tokens/${t.id}/regenerate`); await load(); }),
+        confirmButton('Delete', 'danger', async () => { await api('DELETE', `/api/admin/tokens/${t.id}`); await load(); })))));
+  }
+}
+
+function renderEmails(items) {
+  const tb = $('emailRows'); tb.replaceChildren(); $('emailEmpty').hidden = items.length > 0;
+  for (const f of items) {
+    const sel = tokenSelect(f.tokenId, true);
+    sel.onchange = () => act(async () => { await api('PATCH', `/api/admin/forwarders/${f.id}`, { tokenId: sel.value }); await load(); });
+    tb.append(el('tr', {},
+      el('td', { textContent: f.email }),
+      el('td', {}, sel),
+      el('td', { className:'muted', textContent: f.note }),
+      el('td', { className:'muted', textContent: new Date(f.createdAt).toLocaleString() }),
+      el('td', {}, confirmButton('Delete', 'danger', async () => { await api('DELETE', `/api/admin/forwarders/${f.id}`); await load(); }))));
+  }
+}
+
+function renderAddSelect() {
+  const prev = $('emailToken').value;
+  const fresh = tokenSelect(null, true); fresh.id = 'emailToken'; fresh.setAttribute('aria-label', 'Token');
+  $('emailToken').replaceWith(fresh);
+  if ([...fresh.options].some(o => o.value === prev)) fresh.value = prev;
+}
+
+async function load() {
+  try {
+    const [t, f] = await Promise.all([api('GET', '/api/admin/tokens'), api('GET', '/api/admin/forwarders')]);
+    tokens = t.items; showConsole(); renderTokens(); renderEmails(f.items); renderAddSelect();
+  } catch (e) { if (e.message !== 'login required') showErr(e.message); }
+}
+
+$('loginForm').onsubmit = async e => {
+  e.preventDefault(); $('loginErr').textContent = '';
+  try { await api('POST', '/api/admin/login', { username: $('user').value, password: $('pass').value });
+        $('pass').value = ''; load(); }
+  catch (err) { $('loginErr').textContent = err.message; }
+};
+$('logout').onclick = async () => { await api('POST', '/api/admin/logout'); showLogin(); };
+$('tokenForm').onsubmit = e => { e.preventDefault(); act(async () => {
+  await api('POST', '/api/admin/tokens', { label: $('tokenLabel').value }); $('tokenLabel').value = ''; await load(); }); };
+$('emailForm').onsubmit = async e => {
+  e.preventDefault(); $('emailErr').textContent = '';
+  try { await api('POST', '/api/admin/forwarders', { email: $('email').value, note: $('note').value, tokenId: $('emailToken').value });
+        $('email').value = ''; $('note').value = ''; await load(); }
+  catch (err) { if (err.message !== 'login required') $('emailErr').textContent = err.message; }
+};
+load();
+</script>
+</body>
+</html>

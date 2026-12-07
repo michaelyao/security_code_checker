@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Sesames">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffb000"/>
+      <stop offset=".45" stop-color="#ff5a36"/>
+      <stop offset="1" stop-color="#8b2cf5"/>
+    </linearGradient>
+    <linearGradient id="seed" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fffaf0"/>
+      <stop offset="1" stop-color="#ffe2b8"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".3" cy=".2" r=".9">
+      <stop offset="0" stop-color="#fff" stop-opacity=".35"/>
+      <stop offset=".6" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+  <rect width="64" height="64" rx="15" fill="url(#glow)"/>
+  <!-- sesame seed -->
+  <path d="M32 9C41 18 46 27 46 36.5 46 45.6 39.8 53 32 53S18 45.6 18 36.5C18 27 23 18 32 9Z"
+        fill="url(#seed)" stroke="#fff" stroke-opacity=".6" stroke-width="1"/>
+  <path d="M32 13C28 19 25.5 25 25 31" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".9"/>
+  <!-- keyhole -->
+  <circle cx="32" cy="33" r="5.2" fill="#5b1aa8"/>
+  <path d="M29.4 35.5h5.2l2 10.5h-9.2z" fill="#5b1aa8"/>
+  <!-- sparkles -->
+  <path d="M51 8l1.6 4.4L57 14l-4.4 1.6L51 20l-1.6-4.4L45 14l4.4-1.6z" fill="#fff"/>
+  <path d="M12 44l1 2.8 2.8 1-2.8 1-1 2.8-1-2.8-2.8-1 2.8-1z" fill="#fff" opacity=".85"/>
+</svg>
