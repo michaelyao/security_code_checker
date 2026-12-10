@@ -13,8 +13,10 @@ copy button.
   - **Forwarder emails**: add the addresses that forward the codes. When adding one, assign an
     existing token or generate a new one, and change the assignment later from the dropdown.
     One token can be shared by several emails.
-- **Main page** (`/`): the first Refresh asks for a token. You then see codes forwarded from
-  **every email assigned to that token**. After a correct token, the browser keeps a signed cookie
+- **Main page** (`/`): the first Refresh asks for a token. By default
+  (`RESTRICT_TO_ASSIGNED_EMAILS=false`) any valid token sees **every** forwarded Seeking Alpha code,
+  with the forwarder's email shown on each. With `RESTRICT_TO_ASSIGNED_EMAILS=true`, a token only sees
+  codes forwarded from **the emails assigned to it**. After a correct token, the browser keeps a signed cookie
   for `COOKIE_DAYS`. Regenerating or deleting a token immediately logs out every browser using it.
 
 ## 1. Get `client_secret.json` (Google OAuth client)

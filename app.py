@@ -64,6 +64,9 @@ GMAIL_ACCOUNT = os.environ.get("GMAIL_ACCOUNT", "")
 if not GMAIL_ACCOUNT:
     raise SystemExit("GMAIL_ACCOUNT environment variable is required")
 LOOKBACK_MINUTES = int(os.environ.get("LOOKBACK_MINUTES", "10"))
+# false: any valid token sees every forwarded Seeking Alpha code (any forwarder).
+# true:  a token only sees codes forwarded from the emails assigned to it in /admin.
+RESTRICT_TO_ASSIGNED_EMAILS = os.environ.get("RESTRICT_TO_ASSIGNED_EMAILS", "false").lower() == "true"
 COOKIE_DAYS = int(os.environ.get("COOKIE_DAYS", "30"))
 # "auto": mark cookies Secure only when the request arrived over HTTPS (directly or via the
 # reverse proxy's X-Forwarded-Proto), so both https://<domain> and http://<lan-ip> work.
@@ -270,26 +273,57 @@ def extract_code(text: str) -> str | None:
     return None
 
 
-def is_forwarded_seekingalpha(msg: dict) -> bool:
+_FWD_SUBJECT = re.compile(r"^\s*(fwd?|fw)\s*:", re.I)
+_EMAIL_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _header(msg: dict, name: str) -> str:
+    for k, v in (msg.get("headers") or {}).items():
+        if k.lower() == name.lower():
+            return v or ""
+    return ""
+
+
+def forwarder_of(msg: dict) -> str | None:
+    """Return the forwarder's address if msg is a forwarded Seeking Alpha email, else None.
+
+    Two shapes are recognised:
+    - manual forward: subject "Fwd:/FW:" (or a "Forwarded message" block) that mentions
+      Seeking Alpha; the forwarder is the From address.
+    - Gmail auto-forward: original Seeking Alpha sender and subject are kept, and Gmail adds
+      an X-Forwarded-For header naming the forwarding account. Only accepted when the email
+      looks like a security/verification code, so forwarded newsletters are ignored.
+    """
     subject = msg.get("subject", "") or ""
     body = msg.get("body", "") or ""
-    forwarded = bool(re.match(r"^\s*(fwd?|fw)\s*:", subject, re.I)) or "forwarded message" in body.lower()
     blob = (subject + "\n" + body).lower()
-    return forwarded and ("seekingalpha" in blob or "seeking alpha" in blob)
+    mentions_sa = "seekingalpha" in blob or "seeking alpha" in blob
+    sender = parseaddr(msg.get("from", "") or "")[1].lower()
+
+    if (_FWD_SUBJECT.match(subject) or "forwarded message" in body.lower()) and mentions_sa:
+        return sender or None
+
+    xff = _header(msg, "X-Forwarded-For")
+    if xff and (sender.endswith("seekingalpha.com") or mentions_sa) and CODE_PATTERNS[0].search(subject + "\n" + body):
+        m = _EMAIL_IN_TEXT.search(xff)  # "forwarder@x.com you@gmail.com" -> first address
+        return m.group(0).lower() if m else None
+    return None
 
 
-def fetch_messages(forwarder_emails: list[str]) -> list[dict]:
-    if not forwarder_emails:
+def fetch_messages(forwarder_emails: list[str] | None) -> list[dict]:
+    """forwarder_emails=None means any forwarder; a list restricts to those forwarders."""
+    if forwarder_emails is not None and not forwarder_emails:
         return []
-    allowed = {e.lower() for e in forwarder_emails}
+    allowed = {e.lower() for e in forwarder_emails} if forwarder_emails is not None else None
     since = int(time.time()) - LOOKBACK_MINUTES * 60
-    # Gmail's newer_than has no minute unit; after:<epoch seconds> does.
-    froms = " OR ".join(sorted(allowed))
-    query = f'after:{since} from:({froms}) ("seeking alpha" OR seekingalpha)'
+    # Gmail's newer_than has no minute unit; after:<epoch seconds> does. Forwarder filtering is
+    # done below (auto-forwarded mail keeps Seeking Alpha as From, so from: can't be used).
+    query = f'after:{since} ("seeking alpha" OR seekingalpha OR from:seekingalpha.com)'
     cmd = [
         "gog", "--readonly", "--no-input", "--account", GMAIL_ACCOUNT,
         "gmail", "messages", "search", query,
-        "--include-body", "--max", "50", "--json", "--timezone", "UTC",
+        "--include-body", "--headers", "X-Forwarded-For",
+        "--max", "50", "--json", "--timezone", "UTC",
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     if proc.returncode != 0:
@@ -299,10 +333,8 @@ def fetch_messages(forwarder_emails: list[str]) -> list[dict]:
 
     results = []
     for m in msgs or []:
-        # Gmail's from: is a fuzzy match; require an exact assigned address.
-        if parseaddr(m.get("from", ""))[1].lower() not in allowed:
-            continue
-        if not is_forwarded_seekingalpha(m):
+        fwd = forwarder_of(m)
+        if not fwd or (allowed is not None and fwd not in allowed):
             continue
         received = m.get("internalDateIso") or m.get("date") or ""
         try:
@@ -313,6 +345,7 @@ def fetch_messages(forwarder_emails: list[str]) -> list[dict]:
             ts = None
         results.append({
             "id": m.get("id"),
+            "forwarder": fwd,
             "from": m.get("from", ""),
             "subject": m.get("subject", ""),
             "received": ts.astimezone(timezone.utc).isoformat() if ts else received,
@@ -327,7 +360,7 @@ def codes():
     tok = current_token()
     if not tok:
         return jsonify(error="auth required"), 401
-    emails = emails_for_token(db(), tok["id"])
+    emails = emails_for_token(db(), tok["id"]) if RESTRICT_TO_ASSIGNED_EMAILS else None
     try:
         items = fetch_messages(emails)
     except subprocess.TimeoutExpired:
