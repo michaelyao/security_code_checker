@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sesames — Privacy Policy</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<style>
+  :root { --bg:#f6f7f9; --fg:#1d2330; --muted:#6b7280; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --fg:#e8eaed; --muted:#9aa3af; } }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.6 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding:24px 16px; }
+  main { max-width:720px; margin:0 auto; }
+  .brand { display:block; height:44px; margin:0 0 14px; }
+  .muted { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <img class="brand" src="/static/logo.svg" alt="Sesames">
+  <h1>Privacy Policy</h1>
+  <p class="muted">Last updated: December 29, 2026</p>
+  <p>Sesames is a small private tool run by its administrator for a small group of invited users.
+    It shows one-time security codes from emails that arrive in the administrator's own Gmail inbox.</p>
+  <h2>What Google data the app uses</h2>
+  <ul>
+    <li>Sesames uses read-only Gmail access (<code>gmail.readonly</code>) to the administrator's own Gmail account only.
+      It never accesses anyone else's Google account.</li>
+    <li>When a user clicks Refresh or calls the API, the app searches that inbox for security-code emails from
+      supported services received in the last few minutes, and reads their sender, subject, time and body to extract the code.</li>
+    <li>It never sends, changes or deletes email.</li>
+  </ul>
+  <h2>Storage and sharing</h2>
+  <ul>
+    <li>Email content is processed in memory to build the response and is not stored.</li>
+    <li>The app stores only its own settings: access tokens, forwarder email addresses and link names.</li>
+    <li>Codes are shown only to users holding a valid access token issued by the administrator.</li>
+    <li>Google user data is not sold, shared with third parties, used for advertising, or used to train AI models.</li>
+  </ul>
+  <h2>Limited Use</h2>
+  <p>Sesames's use and transfer of information received from Google APIs adheres to the
+    <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+    including the Limited Use requirements.</p>
+  <h2>Revoking access</h2>
+  <p>The account owner can revoke access at any time at
+    <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>
+  <h2>Contact</h2>
+  <p>Questions: contact the site administrator.</p>
+</main>
+</body>
+</html>

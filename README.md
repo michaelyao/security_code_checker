@@ -10,6 +10,8 @@ copy button.
 - **Admin console** (`/admin`): log in with an admin user (see *Managing admin users*).
   - **Tokens**: create random 12-character tokens (A–Z, 0–9), each with an optional label. You can
     copy, rename, regenerate or delete them. A token can't be deleted while emails are assigned to it.
+  - **Sees**: which code sources a token shows on the main page. New tokens see Seeking Alpha only;
+    tick PickAlphas to give a token both.
   - **Forwarder emails**: add the addresses that forward the codes. When adding one, assign an
     existing token or generate a new one, and change the assignment later from the dropdown.
     One token can be shared by several emails.
@@ -18,6 +20,31 @@ copy button.
   with the forwarder's email shown on each. With `RESTRICT_TO_ASSIGNED_EMAILS=true`, a token only sees
   codes forwarded from **the emails assigned to it**. After a correct token, the browser keeps a signed cookie
   for `COOKIE_DAYS`. Regenerating or deleting a token immediately logs out every browser using it.
+
+- **Links** (admin console): a sublink such as `/p/pickalphas` pins one code source (Seeking Alpha or
+  PickAlphas) and one token. Open it in a browser (token asked once, then remembered) or call its API.
+
+## API
+
+Every request checks Gmail and returns the codes received in the last 10 minutes, newest first, with
+timestamps. Send the token as a Bearer header:
+
+```bash
+curl -s -H "Authorization: Bearer YOUR_TOKEN" https://your-host/api/p/pickalphas/codes
+# -> {"source":"PickAlphas","count":1,"latest":{"code":"292352","received":"2026-12-13T08:12:47+00:00",...},"items":[...]}
+```
+
+- `GET /api/p/{link}/codes`: codes for that link's source, using the link's token
+- `GET /api/codes`: the main page's codes, i.e. the sources ticked under the token's **Sees** (Seeking Alpha by default)
+
+**MCP server:** `POST /mcp` (Streamable HTTP, same Bearer token) offers the tools
+`get_security_codes` and `wait_for_security_code`. Example for Claude Code:
+`claude mcp add --transport http sesames https://your-host/mcp --header "Authorization: Bearer YOUR_TOKEN"`
+
+Full documentation with response fields, errors and Python/JS examples is served at **`/docs`**.
+
+Code sources are defined in `SOURCES` in `app.py`. Seeking Alpha accepts only forwarded emails;
+PickAlphas accepts emails sent directly from `pickalphas.com` as well as forwarded ones.
 
 ## 1. Get `client_secret.json` (Google OAuth client)
 

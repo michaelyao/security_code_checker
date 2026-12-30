@@ -33,14 +33,15 @@
   dialog input { width:100%; font:inherit; padding:10px; margin:10px 0; border-radius:8px; border:1px solid var(--border); background:var(--bg); color:var(--fg); }
   .dlg-err { color:var(--err); font-size:.88rem; min-height:1.3em; }
   .actions { display:flex; justify-content:flex-end; gap:8px; }
+  .badge { display:inline-block; font-size:.75rem; font-weight:600; padding:2px 8px; border-radius:999px; background:var(--accent); color:#fff; margin-bottom:8px; }
   .brand { display:block; height:44px; width:auto; margin:0 0 14px; }
 </style>
 </head>
 <body>
 <main>
   <img class="brand" src="/static/logo.svg" alt="Sesames">
-  <h1>Seeking Alpha Security Codes</h1>
-  <p class="sub">Forwarded emails received in the last <span id="mins">10</span> minutes<span id="fwd"></span>.</p>
+  <h1><span id="srcName">Seeking Alpha</span> Security Codes</h1>
+  <p class="sub"><span id="kind">Forwarded emails</span> received in the last <span id="mins">10</span> minutes<span id="fwd"></span>.</p>
   <button id="refresh">Refresh</button>
   <div id="status"></div>
   <div id="list"></div>
@@ -60,6 +61,17 @@
 
 <script>
 const $ = id => document.getElementById(id);
+// "/" uses the main API; "/p/<slug>" uses that sublink's own API and token.
+const linkMatch = location.pathname.match(/^\/p\/([a-z0-9-]+)\/?$/);
+const API = linkMatch ? `/api/p/${linkMatch[1]}` : '/api';
+function setSource(name) {
+  $('srcName').textContent = name; document.title = name + ' Security Codes';
+  $('kind').textContent = name === 'Seeking Alpha' ? 'Forwarded emails' : 'Emails';
+}
+if (linkMatch) fetch(API + '/info').then(r => r.ok ? r.json() : null).then(d => {
+  if (d) { setSource(d.source); $('mins').textContent = d.lookbackMinutes; }
+  else setStatus('This link does not exist.', true);
+}).catch(() => {});
 const copyIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 const checkIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6 9 17l-5-5"/></svg>';
 
@@ -73,7 +85,7 @@ function askToken() {
     $('tokenCancel').onclick = () => done(false);
     $('tokenForm').onsubmit = async e => {
       e.preventDefault();
-      const r = await fetch('/api/login', { method:'POST', headers:{'Content-Type':'application/json'},
+      const r = await fetch(API + '/login', { method:'POST', headers:{'Content-Type':'application/json'},
         body: JSON.stringify({ token: $('tokenInput').value }) });
       if (r.ok) done(true); else $('tokenErr').textContent = 'Invalid token';
     };
@@ -90,6 +102,7 @@ async function copyCode(code, btn) {
 
 function render(data) {
   $('mins').textContent = data.lookbackMinutes;
+  if (data.source) setSource(data.source);
   $('fwd').textContent = data.forwarders && data.forwarders.length ? ' from ' + data.forwarders.join(', ') : '';
   const list = $('list'); list.replaceChildren();
   if (data.forwarders && !data.forwarders.length) { setStatus('This token has no forwarder emails assigned yet. Ask the admin to assign one.', true); return; }
@@ -97,6 +110,9 @@ function render(data) {
   setStatus(`${data.items.length} email(s) found — checked ${new Date(data.fetchedAt).toLocaleTimeString()}`);
   for (const it of data.items) {
     const card = document.createElement('div'); card.className = 'card';
+    if (data.sources && data.sources.length > 1) {
+      const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = it.source; card.append(badge);
+    }
     const row = document.createElement('div'); row.className = 'row';
     const code = document.createElement('span'); code.className = 'code'; code.textContent = it.code || '(no code found)';
     row.append(code);
@@ -106,7 +122,7 @@ function render(data) {
     }
     const meta = document.createElement('div'); meta.className = 'meta';
     const when = it.received ? new Date(it.received).toLocaleString() : 'unknown';
-    for (const [k, v] of [['Forwarded by', it.forwarder || it.from], ['Received', when], ['Subject', it.subject]]) {
+    for (const [k, v] of [[it.forwarder ? 'Forwarded by' : 'From', it.forwarder || it.from], ['Received', when], ['Subject', it.subject]]) {
       const line = document.createElement('div'); const b = document.createElement('b');
       b.textContent = k + ': '; line.append(b, document.createTextNode(v || '')); meta.append(line);
     }
@@ -117,10 +133,10 @@ function render(data) {
 async function refresh() {
   const btn = $('refresh'); btn.disabled = true; setStatus('Checking Gmail…');
   try {
-    let r = await fetch('/api/codes');
+    let r = await fetch(API + '/codes');
     if (r.status === 401) {
       if (!(await askToken())) { setStatus('Token required.', true); return; }
-      r = await fetch('/api/codes');
+      r = await fetch(API + '/codes');
     }
     const data = await r.json();
     if (!r.ok) { setStatus('Error: ' + (data.error || r.status), true); return; }

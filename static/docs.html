@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sesames — API</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#1d2330; --muted:#6b7280; --accent:#ff7a00; --border:#e3e6eb; --code:#f0f2f5; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --card:#1b2027; --fg:#e8eaed; --muted:#9aa3af; --border:#2c333d; --code:#232a33; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.6 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; padding:24px 16px; }
+  main { max-width:860px; margin:0 auto; }
+  .brand { display:block; height:44px; width:auto; margin:0 0 14px; }
+  h1 { font-size:1.5rem; margin:0 0 6px; }
+  h2 { font-size:1.15rem; margin:28px 0 8px; padding-top:8px; border-top:1px solid var(--border); }
+  h3 { font-size:1rem; margin:18px 0 6px; }
+  p, li { max-width:72ch; }
+  code { font:.88em ui-monospace, SFMono-Regular, Menlo, monospace; background:var(--code); padding:1px 5px; border-radius:5px; }
+  pre { background:var(--code); border:1px solid var(--border); border-radius:10px; padding:12px 14px; overflow-x:auto; font:.85rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  pre code { background:none; padding:0; }
+  .method { display:inline-block; font:700 .8rem ui-monospace, monospace; background:#16a34a; color:#fff; border-radius:6px; padding:2px 8px; margin-right:6px; }
+  .tablewrap { overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; font-size:.92rem; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; }
+  .muted { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <img class="brand" src="/static/logo.svg" alt="Sesames">
+  <h1>Security Code API</h1>
+  <p class="muted">Base URL: <code class="base">https://your-host</code></p>
+  <p>Each request checks the Gmail inbox right away and returns the security codes received in the last
+    <strong>10 minutes</strong>, newest first, each with the time it was received.</p>
+
+  <h2>Authentication</h2>
+  <p>Send your token in the <code>Authorization</code> header:</p>
+  <pre><code>Authorization: Bearer YOUR_TOKEN</code></pre>
+  <p>Tokens are 12 characters (A–Z, 0–9) and are issued by the administrator. Case doesn't matter.
+    A missing or wrong token returns <code>401</code>. Wrong tokens are answered after a 1-second delay.</p>
+
+  <h2>Endpoints</h2>
+
+  <h3><span class="method">GET</span><code>/api/p/{link}/codes</code></h3>
+  <p>Codes for the source configured on the link <code>{link}</code>, for example <code>pickalphas</code>.
+    Use the token assigned to that link. The administrator gives you the link name and token.</p>
+
+  <h3><span class="method">GET</span><code>/api/codes</code></h3>
+  <p>The main page's codes. Any valid token works. By default a token sees Seeking Alpha only; the administrator can let a token see more sources (e.g. Seeking Alpha + PickAlphas), and each item's <code>source</code> says which one it is.</p>
+
+  <h2>Response</h2>
+  <p><code>200 OK</code>, <code>Content-Type: application/json</code></p>
+  <pre><code>{
+  "source": "PickAlphas",
+  "lookbackMinutes": 10,
+  "fetchedAt": "2026-12-13T08:15:02.481Z",
+  "count": 1,
+  "latest": {
+    "code": "292352",
+    "received": "2026-12-13T08:12:47+00:00",
+    "from": "PickAlphas &lt;noreply@pickalphas.com&gt;",
+    "forwarder": null,
+    "subject": "PickAlphas 验证码",
+    "id": "19b1c2d3e4f5a6b7",
+    "source": "PickAlphas"
+  },
+  "items": [ /* same objects as "latest", newest first */ ],
+  "sources": ["PickAlphas"],
+  "forwarders": null
+}</code></pre>
+  <div class="tablewrap"><table>
+    <tr><th>Field</th><th>Meaning</th></tr>
+    <tr><td><code>source</code></td><td>Name of the code source(s), e.g. <code>"Seeking Alpha + PickAlphas"</code>.</td></tr>
+    <tr><td><code>sources</code></td><td>The same as a list.</td></tr>
+    <tr><td><code>lookbackMinutes</code></td><td>How far back emails are searched.</td></tr>
+    <tr><td><code>fetchedAt</code></td><td>When Gmail was checked (ISO 8601, UTC).</td></tr>
+    <tr><td><code>count</code></td><td>Number of matching emails. <code>0</code> if none.</td></tr>
+    <tr><td><code>latest</code></td><td>The newest item, or <code>null</code> when there are none. Usually all you need.</td></tr>
+    <tr><td><code>items[]</code></td><td>All matching emails, newest first.</td></tr>
+    <tr><td><code>items[].code</code></td><td>The security code as a string (keeps leading zeros), or <code>null</code> if no code could be read.</td></tr>
+    <tr><td><code>items[].received</code></td><td>When Gmail received the email (ISO 8601, UTC).</td></tr>
+    <tr><td><code>items[].forwarder</code></td><td>Address that forwarded the email, or <code>null</code> if it came directly from the service.</td></tr>
+    <tr><td><code>items[].from</code></td><td>The email's From header.</td></tr>
+    <tr><td><code>items[].subject</code></td><td>The email subject.</td></tr>
+    <tr><td><code>items[].source</code></td><td>Which source this code is from.</td></tr>
+    <tr><td><code>items[].id</code></td><td>Gmail message id (stable, useful to avoid handling the same code twice).</td></tr>
+  </table></div>
+
+  <h2>Errors</h2>
+  <p>Errors return JSON: <code>{"error": "message"}</code>.</p>
+  <div class="tablewrap"><table>
+    <tr><th>Status</th><th>When</th></tr>
+    <tr><td><code>401</code></td><td>Missing or invalid token.</td></tr>
+    <tr><td><code>404</code></td><td>Unknown link name.</td></tr>
+    <tr><td><code>502</code></td><td>The Gmail check failed (e.g. the server's Gmail authorization expired).</td></tr>
+    <tr><td><code>504</code></td><td>The Gmail check timed out (over 60 seconds).</td></tr>
+  </table></div>
+
+  <h2>Examples</h2>
+  <h3>curl</h3>
+  <pre><code>curl -s -H "Authorization: Bearer YOUR_TOKEN" <span class="base">https://your-host</span>/api/p/pickalphas/codes
+
+# just the newest code (needs jq)
+curl -s -H "Authorization: Bearer YOUR_TOKEN" <span class="base">https://your-host</span>/api/p/pickalphas/codes | jq -r '.latest.code // empty'</code></pre>
+
+  <h3>Python</h3>
+  <pre><code>import requests
+
+r = requests.get("<span class="base">https://your-host</span>/api/p/pickalphas/codes",
+                 headers={"Authorization": "Bearer YOUR_TOKEN"}, timeout=90)
+r.raise_for_status()
+latest = r.json()["latest"]
+if latest:
+    print(latest["code"], latest["received"])</code></pre>
+
+  <h3>Wait for a new code (Python)</h3>
+  <pre><code>import time, requests
+from datetime import datetime, timezone
+
+URL = "<span class="base">https://your-host</span>/api/p/pickalphas/codes"
+HEADERS = {"Authorization": "Bearer YOUR_TOKEN"}
+asked_at = datetime.now(timezone.utc)          # just before you request the code
+
+for _ in range(20):                            # up to ~2 minutes
+    data = requests.get(URL, headers=HEADERS, timeout=90).json()
+    fresh = [i for i in data["items"]
+             if i["code"] and datetime.fromisoformat(i["received"]) >= asked_at]
+    if fresh:
+        print("code:", fresh[0]["code"]); break
+    time.sleep(6)</code></pre>
+
+  <h3>JavaScript (Node 18+)</h3>
+  <pre><code>const res = await fetch("<span class="base">https://your-host</span>/api/p/pickalphas/codes", {
+  headers: { Authorization: "Bearer YOUR_TOKEN" },
+});
+if (!res.ok) throw new Error((await res.json()).error);
+const { latest } = await res.json();
+console.log(latest?.code, latest?.received);</code></pre>
+
+  <h2>MCP server</h2>
+  <p>AI apps and agents can use the same service as an MCP server (Streamable HTTP, stateless):</p>
+  <pre><code>URL:     <span class="base">https://your-host</span>/mcp
+Header:  Authorization: Bearer YOUR_TOKEN</code></pre>
+  <div class="tablewrap"><table>
+    <tr><th>Tool</th><th>What it does</th></tr>
+    <tr><td><code>get_security_codes</code></td><td>Checks Gmail now; returns codes from the last 10 minutes (same fields as the REST response). Optional <code>source</code>: <code>seekingalpha</code> or <code>pickalphas</code>, limited to the sources your token can see.</td></tr>
+    <tr><td><code>wait_for_security_code</code></td><td>Call right after triggering a login. Polls every 5 s until a code received after <code>since</code> (default: 60 s ago) arrives; <code>timeout_seconds</code> up to 75. Returns <code>{"code": "292352", "item": {...}}</code> or <code>code: null</code> on timeout.</td></tr>
+  </table></div>
+  <h3>Claude Code</h3>
+  <pre><code>claude mcp add --transport http sesames <span class="base">https://your-host</span>/mcp --header "Authorization: Bearer YOUR_TOKEN"</code></pre>
+  <h3>JSON config (Cursor, VS Code, Claude Desktop via mcp-remote, etc.)</h3>
+  <pre><code>{
+  "mcpServers": {
+    "sesames": {
+      "type": "http",
+      "url": "<span class="base">https://your-host</span>/mcp",
+      "headers": { "Authorization": "Bearer YOUR_TOKEN" }
+    }
+  }
+}</code></pre>
+  <h3>Python (official <code>mcp</code> SDK)</h3>
+  <pre><code>import asyncio, httpx2
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+async def main():
+    async with httpx2.AsyncClient(headers={"Authorization": "Bearer YOUR_TOKEN"}, timeout=90) as hc:
+        async with streamable_http_client("<span class="base">https://your-host</span>/mcp", http_client=hc) as (r, w, *_):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                res = await s.call_tool("wait_for_security_code", {"source": "pickalphas"})
+                print(res.structured_content["code"])
+
+asyncio.run(main())</code></pre>
+
+  <h2>Notes</h2>
+  <ul>
+    <li>Every request checks Gmail live, which takes about 1–5 seconds. Set a client timeout of at least 90 seconds.</li>
+    <li>Please poll no more often than every 5 seconds.</li>
+    <li>An email can take a few seconds to reach the inbox after it's sent. If <code>count</code> is <code>0</code>, retry shortly.</li>
+    <li>The API is meant for server-side and script clients. It doesn't send CORS headers, so a web page on another site can't call it from the browser.</li>
+  </ul>
+</main>
+<script>
+  for (const el of document.querySelectorAll('.base')) el.textContent = location.origin;
+</script>
+</body>
+</html>

@@ -14,7 +14,7 @@ import sqlite3
 import string
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr
 from functools import wraps
 
@@ -155,6 +155,9 @@ def init_db():
             label TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
         )""")
+    if "sources" not in [r[1] for r in conn.execute("PRAGMA table_info(tokens)")]:
+        # Code sources a token sees on the main page (comma-separated SOURCES keys).
+        conn.execute("ALTER TABLE tokens ADD COLUMN sources TEXT NOT NULL DEFAULT 'seekingalpha'")
     cols = [r[1] for r in conn.execute("PRAGMA table_info(forwarders)")]
     if "token" in cols:
         # Migrate v1 schema (token stored on each forwarder) to separate tokens.
@@ -177,6 +180,15 @@ def init_db():
                             FROM forwarders_v1 f JOIN tokens t ON t.token = f.token""")
             conn.execute("DROP TABLE forwarders_v1")
     conn.execute("CREATE INDEX IF NOT EXISTS forwarders_token_id ON forwarders(token_id)")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS links (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            slug TEXT NOT NULL UNIQUE,
+            source TEXT NOT NULL,
+            token_id INTEGER NOT NULL REFERENCES tokens(id),
+            label TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )""")
     conn.commit()
     conn.close()
 
@@ -232,6 +244,21 @@ def index():
     return send_from_directory("static", "index.html")
 
 
+@app.get("/privacy")
+def privacy_page():
+    return send_from_directory(app.static_folder, "privacy.html")
+
+
+@app.get("/terms")
+def terms_page():
+    return send_from_directory(app.static_folder, "terms.html")
+
+
+@app.get("/docs")
+def api_docs():
+    return send_from_directory("static", "docs.html")
+
+
 @app.get("/favicon.ico")
 def favicon():
     return send_from_directory("static", "favicon.ico", max_age=86400)
@@ -259,9 +286,32 @@ def login():
 
 
 # ---------------------------------------------------------------- gmail via gog
+# Code sources. Each one says how to find its emails and whether mail sent straight from the
+# service (not forwarded) counts.
+SOURCES = {
+    "seekingalpha": {
+        "name": "Seeking Alpha",
+        "domain": "seekingalpha.com",
+        "keywords": ("seekingalpha", "seeking alpha"),
+        "query": '("seeking alpha" OR seekingalpha OR from:seekingalpha.com)',
+        "allow_direct": False,   # only forwarded emails
+    },
+    "pickalphas": {
+        "name": "PickAlphas",
+        "domain": "pickalphas.com",
+        "keywords": ("pickalphas",),
+        "query": "(pickalphas OR from:pickalphas.com)",
+        "allow_direct": True,    # direct from noreply@pickalphas.com, or forwarded
+    },
+}
+DEFAULT_SOURCE = "seekingalpha"
+
+_CODE_WORD = r"(?:code|验证码|驗證碼|校验码|動態碼|动态码)"
+CODE_KEYWORD = re.compile(_CODE_WORD, re.I)
 CODE_PATTERNS = [
-    re.compile(r"(?:security|verification|one[- ]time|access|login|sign[- ]in)?\s*code\D{0,60}?\b(\d{4,8})\b", re.I),
-    re.compile(r"\b(\d{6})\b"),
+    re.compile(r"(?:security|verification|one[- ]time|access|login|sign[- ]in)?\s*" + _CODE_WORD
+               + r"\D{0,60}?(?<![A-Za-z0-9])(\d{4,8})(?![A-Za-z0-9])", re.I),
+    re.compile(r"(?<![A-Za-z0-9])(\d{6})(?![A-Za-z0-9])"),
 ]
 
 
@@ -273,7 +323,7 @@ def extract_code(text: str) -> str | None:
     return None
 
 
-_FWD_SUBJECT = re.compile(r"^\s*(fwd?|fw)\s*:", re.I)
+_FWD_SUBJECT = re.compile(r"^\s*(fwd?|fw|转发|轉寄)\s*[:：]", re.I)
 _EMAIL_IN_TEXT = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
@@ -284,41 +334,57 @@ def _header(msg: dict, name: str) -> str:
     return ""
 
 
-def forwarder_of(msg: dict) -> str | None:
-    """Return the forwarder's address if msg is a forwarded Seeking Alpha email, else None.
+def match_source(msg: dict, src: dict) -> tuple[bool, str | None]:
+    """Decide whether msg is a code email for src. Returns (matched, forwarder or None).
 
-    Two shapes are recognised:
-    - manual forward: subject "Fwd:/FW:" (or a "Forwarded message" block) that mentions
-      Seeking Alpha; the forwarder is the From address.
-    - Gmail auto-forward: original Seeking Alpha sender and subject are kept, and Gmail adds
-      an X-Forwarded-For header naming the forwarding account. Only accepted when the email
-      looks like a security/verification code, so forwarded newsletters are ignored.
+    Recognised shapes:
+    - manual forward: subject "Fwd:/FW:" (or a "Forwarded message" block) mentioning the
+      service; the forwarder is the From address.
+    - Gmail auto-forward: the service's sender and subject are kept, and Gmail adds an
+      X-Forwarded-For header naming the forwarding account.
+    - direct (only if src["allow_direct"]): sent straight from the service's domain.
+    Auto-forwarded and direct mail must look like a code email, so newsletters are ignored.
     """
     subject = msg.get("subject", "") or ""
     body = msg.get("body", "") or ""
-    blob = (subject + "\n" + body).lower()
-    mentions_sa = "seekingalpha" in blob or "seeking alpha" in blob
+    text = subject + "\n" + body
+    mentions = any(k in text.lower() for k in src["keywords"])
     sender = parseaddr(msg.get("from", "") or "")[1].lower()
+    from_service = sender.endswith("@" + src["domain"]) or sender.endswith("." + src["domain"])
+    # The subject must name a code ("Security Code for…", "PickAlphas 验证码"), so newsletters
+    # that merely contain the word "code" in their body are ignored.
+    code_like = bool(CODE_KEYWORD.search(subject))
 
-    if (_FWD_SUBJECT.match(subject) or "forwarded message" in body.lower()) and mentions_sa:
-        return sender or None
+    if (_FWD_SUBJECT.match(subject) or "forwarded message" in body.lower()) and mentions and code_like and not from_service:
+        return True, sender or None
 
     xff = _header(msg, "X-Forwarded-For")
-    if xff and (sender.endswith("seekingalpha.com") or mentions_sa) and CODE_PATTERNS[0].search(subject + "\n" + body):
+    if xff and (from_service or mentions) and code_like:
         m = _EMAIL_IN_TEXT.search(xff)  # "forwarder@x.com you@gmail.com" -> first address
-        return m.group(0).lower() if m else None
-    return None
+        return True, (m.group(0).lower() if m else None)
+
+    if src["allow_direct"] and from_service and code_like:
+        return True, None
+    return False, None
 
 
-def fetch_messages(forwarder_emails: list[str] | None) -> list[dict]:
-    """forwarder_emails=None means any forwarder; a list restricts to those forwarders."""
-    if forwarder_emails is not None and not forwarder_emails:
-        return []
+def token_sources(tok) -> list[str]:
+    """Source keys a token may see on the main page, in SOURCES order."""
+    wanted = set((tok["sources"] or "").split(","))
+    return [k for k in SOURCES if k in wanted] or [DEFAULT_SOURCE]
+
+
+def fetch_codes(source_keys: list[str], forwarder_emails: list[str] | None = None) -> list[dict]:
+    """Codes from any of source_keys, newest first, in one Gmail search.
+    forwarder_emails=None means any forwarder; a list restricts forwarded mail to those
+    forwarders (direct mail from the service is unaffected)."""
     allowed = {e.lower() for e in forwarder_emails} if forwarder_emails is not None else None
     since = int(time.time()) - LOOKBACK_MINUTES * 60
     # Gmail's newer_than has no minute unit; after:<epoch seconds> does. Forwarder filtering is
-    # done below (auto-forwarded mail keeps Seeking Alpha as From, so from: can't be used).
-    query = f'after:{since} ("seeking alpha" OR seekingalpha OR from:seekingalpha.com)'
+    # done below (auto-forwarded mail keeps the service as From, so from: can't be used).
+    # Only mail that mentions a code, so newsletters can't crowd code emails out of --max.
+    query = (f'after:{since} (' + " OR ".join(SOURCES[k]["query"] for k in source_keys) + ") "
+             + "(code OR 验证码 OR 驗證碼 OR 校验码 OR 动态码 OR 動態碼)")
     cmd = [
         "gog", "--readonly", "--no-input", "--account", GMAIL_ACCOUNT,
         "gmail", "messages", "search", query,
@@ -333,8 +399,16 @@ def fetch_messages(forwarder_emails: list[str] | None) -> list[dict]:
 
     results = []
     for m in msgs or []:
-        fwd = forwarder_of(m)
-        if not fwd or (allowed is not None and fwd not in allowed):
+        for key in source_keys:
+            src = SOURCES[key]
+            ok, fwd = match_source(m, src)
+            if ok:
+                break
+        if not ok:
+            continue
+        if allowed is not None and fwd is not None and fwd not in allowed:
+            continue
+        if allowed is not None and fwd is None and not src["allow_direct"]:
             continue
         received = m.get("internalDateIso") or m.get("date") or ""
         try:
@@ -345,6 +419,7 @@ def fetch_messages(forwarder_emails: list[str] | None) -> list[dict]:
             ts = None
         results.append({
             "id": m.get("id"),
+            "source": src["name"],
             "forwarder": fwd,
             "from": m.get("from", ""),
             "subject": m.get("subject", ""),
@@ -355,20 +430,256 @@ def fetch_messages(forwarder_emails: list[str] | None) -> list[dict]:
     return results
 
 
-@app.get("/api/codes")
-def codes():
-    tok = current_token()
-    if not tok:
-        return jsonify(error="auth required"), 401
-    emails = emails_for_token(db(), tok["id"]) if RESTRICT_TO_ASSIGNED_EMAILS else None
+def _codes_response(source_keys: list[str], emails: list[str] | None):
     try:
-        items = fetch_messages(emails)
+        items = fetch_codes(source_keys, emails)
     except subprocess.TimeoutExpired:
         return jsonify(error="gog timed out"), 504
     except Exception as e:  # surface gog errors to the (authenticated) user
         return jsonify(error=str(e)[:500]), 502
-    return jsonify(forwarders=emails, lookbackMinutes=LOOKBACK_MINUTES,
-                   fetchedAt=now_iso(), items=items)
+    names = [SOURCES[k]["name"] for k in source_keys]
+    return jsonify(source=" + ".join(names), sources=names, forwarders=emails,
+                   lookbackMinutes=LOOKBACK_MINUTES, fetchedAt=now_iso(), count=len(items),
+                   latest=items[0] if items else None, items=items)
+
+
+def bearer_token() -> str | None:
+    """Token from an 'Authorization: Bearer <token>' header, uppercased; None if absent."""
+    h = request.headers.get("Authorization", "")
+    if h[:7].lower() != "bearer ":
+        return None
+    return h[7:].strip().upper()
+
+
+def _unauthorized(msg: str = "auth required"):
+    resp = jsonify(error=msg)
+    resp.status_code = 401
+    resp.headers["WWW-Authenticate"] = 'Bearer realm="sesames"'
+    return resp
+
+
+@app.get("/api/codes")
+def codes():
+    bt = bearer_token()
+    if bt is not None:
+        tok = db().execute("SELECT * FROM tokens WHERE token = ?", (bt,)).fetchone() if bt else None
+        if not tok:
+            time.sleep(1)
+            return _unauthorized("invalid token")
+    else:
+        tok = current_token()
+    if not tok:
+        return _unauthorized()
+    emails = emails_for_token(db(), tok["id"]) if RESTRICT_TO_ASSIGNED_EMAILS else None
+    return _codes_response(token_sources(tok), emails)
+
+
+# ---------------------------------------------------------------- MCP server (/mcp)
+# Minimal stateless MCP server over Streamable HTTP: JSON-RPC POSTs, plain JSON responses.
+# Auth: the same Bearer tokens; a token only sees the sources ticked under "Sees".
+MCP_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+MCP_WAIT_MAX = 75  # stays under gunicorn's 90 s timeout
+
+
+def _mcp_tools(tok) -> list[dict]:
+    keys = token_sources(tok)
+    source_prop = {"type": "string", "enum": keys,
+                   "description": "Code source. Omit to search all sources this token can see: "
+                                  + ", ".join(f"{k} ({SOURCES[k]['name']})" for k in keys) + "."}
+    return [
+        {"name": "get_security_codes",
+         "title": "Get recent security codes",
+         "description": f"Check the Gmail inbox now and return login security codes received in the last "
+                        f"{LOOKBACK_MINUTES} minutes, newest first, each with source, received time (UTC) "
+                        f"and sender. 'latest' is the newest code or null.",
+         "inputSchema": {"type": "object", "properties": {"source": source_prop}, "additionalProperties": False},
+         "annotations": {"readOnlyHint": True, "openWorldHint": True}},
+        {"name": "wait_for_security_code",
+         "title": "Wait for a new security code",
+         "description": "Call right after triggering a login. Polls Gmail every 5 seconds until a code "
+                        "received after 'since' arrives, then returns it; returns code=null on timeout.",
+         "inputSchema": {"type": "object", "additionalProperties": False, "properties": {
+             "source": source_prop,
+             "since": {"type": "string", "description": "ISO 8601 time; only codes received at or after it count. "
+                                                        "Default: 60 seconds before the call."},
+             "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": MCP_WAIT_MAX, "default": 60}}},
+         "annotations": {"readOnlyHint": True, "openWorldHint": True}},
+    ]
+
+
+def _mcp_sources(tok, args) -> list[str]:
+    keys = token_sources(tok)
+    src = args.get("source")
+    if src in (None, ""):
+        return keys
+    if src not in keys:
+        raise ValueError(f"source must be one of: {', '.join(keys)}")
+    return [src]
+
+
+def _mcp_call(tok, name: str, args: dict) -> dict:
+    keys = _mcp_sources(tok, args)
+    emails = emails_for_token(db(), tok["id"]) if RESTRICT_TO_ASSIGNED_EMAILS else None
+    if name == "get_security_codes":
+        items = fetch_codes(keys, emails)
+        return {"sources": [SOURCES[k]["name"] for k in keys], "fetchedAt": now_iso(), "count": len(items),
+                "latest": items[0] if items else None, "items": items}
+    if name == "wait_for_security_code":
+        try:
+            since = (datetime.fromisoformat(str(args["since"]).replace("Z", "+00:00")) if args.get("since")
+                     else datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=60))
+        except ValueError:
+            raise ValueError("since must be an ISO 8601 time, e.g. 2026-12-30T07:00:00Z")
+        if since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
+        timeout = max(5, min(int(args.get("timeout_seconds") or 60), MCP_WAIT_MAX))
+        deadline = time.monotonic() + timeout
+        while True:
+            fresh = [i for i in fetch_codes(keys, emails)
+                     if i["code"] and datetime.fromisoformat(i["received"]) >= since]
+            if fresh:
+                return {"code": fresh[0]["code"], "found": True, "item": fresh[0], "since": since.isoformat()}
+            if time.monotonic() + 5 > deadline:
+                return {"code": None, "found": False, "item": None, "since": since.isoformat(),
+                        "message": f"No new code within {timeout} seconds."}
+            time.sleep(5)
+    raise LookupError(f"Unknown tool: {name}")
+
+
+def _mcp_handle(tok, msg):
+    """Handle one JSON-RPC message; returns a response dict, or None for notifications."""
+    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
+        return {"jsonrpc": "2.0", "id": msg.get("id") if isinstance(msg, dict) else None,
+                "error": {"code": -32600, "message": "Invalid Request"}}
+    mid, method, params = msg.get("id"), msg["method"], msg.get("params") or {}
+    if "id" not in msg:
+        return None  # notification (e.g. notifications/initialized)
+    ok = lambda result: {"jsonrpc": "2.0", "id": mid, "result": result}
+    if method == "initialize":
+        want = params.get("protocolVersion")
+        return ok({"protocolVersion": want if want in MCP_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSIONS[0],
+                   "capabilities": {"tools": {"listChanged": False}},
+                   "serverInfo": {"name": "sesames", "title": "Sesames security codes", "version": "1.0.0"},
+                   "instructions": "Use get_security_codes to read recent login codes, or "
+                                   "wait_for_security_code right after triggering a login."})
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        return ok({"tools": _mcp_tools(tok)})
+    if method == "tools/call":
+        name, args = params.get("name"), params.get("arguments") or {}
+        if name not in ("get_security_codes", "wait_for_security_code"):
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unknown tool: {name}"}}
+        try:
+            data = _mcp_call(tok, name, args)
+        except subprocess.TimeoutExpired:
+            return ok({"content": [{"type": "text", "text": "Gmail check timed out."}], "isError": True})
+        except Exception as e:  # input errors and gog errors are reported to the model
+            return ok({"content": [{"type": "text", "text": str(e)[:500]}], "isError": True})
+        return ok({"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
+                   "structuredContent": data, "isError": False})
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+
+@app.route("/mcp", methods=["GET", "POST", "DELETE"])
+def mcp():
+    # Block cross-site browser requests (DNS-rebinding guard required by the MCP spec).
+    origin = request.headers.get("Origin")
+    if origin and origin.rstrip("/") != request.host_url.rstrip("/"):
+        return jsonify(error="Origin not allowed"), 403
+    if request.method != "POST":
+        return jsonify(error="Use POST (stateless server, no SSE stream)"), 405
+    bt = bearer_token()
+    tok = db().execute("SELECT * FROM tokens WHERE token = ?", (bt,)).fetchone() if bt else None
+    if not tok:
+        if bt:
+            time.sleep(1)
+        return _unauthorized("invalid token" if bt else "Bearer token required")
+    body = request.get_json(silent=True)
+    if body is None:
+        return jsonify(jsonrpc="2.0", id=None, error={"code": -32700, "message": "Parse error"}), 400
+    if isinstance(body, list):
+        out = [r for r in (_mcp_handle(tok, m) for m in body) if r is not None]
+        return (jsonify(out), 200) if out else ("", 202)
+    resp = _mcp_handle(tok, body)
+    return (jsonify(resp), 200) if resp is not None else ("", 202)
+
+
+# ---------------------------------------------------------------- sublinks (/p/<slug>)
+# Each link pins one code source and one token. Its cookie is separate from the main page's.
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+def _link(slug: str) -> sqlite3.Row | None:
+    if not SLUG_RE.match(slug or ""):
+        return None
+    return db().execute("SELECT l.*, t.token FROM links l JOIN tokens t ON t.id = l.token_id "
+                        "WHERE l.slug = ?", (slug,)).fetchone()
+
+
+def _link_cookie_name(link) -> str:
+    return f"scc_link_{link['id']}"
+
+
+def _link_mac(link, expires: int) -> str:
+    return hmac.new(SECRET, f"link:{link['id']}:{expires}:{link['token']}".encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def _link_authed(link) -> bool:
+    parts = (request.cookies.get(_link_cookie_name(link)) or "").split(".")
+    if len(parts) != 2 or not parts[0].isdigit() or int(parts[0]) < time.time():
+        return False
+    return hmac.compare_digest(parts[1], _link_mac(link, int(parts[0])))
+
+
+@app.get("/p/<slug>")
+def link_page(slug: str):
+    if not _link(slug):
+        return "Not found", 404
+    return send_from_directory("static", "index.html")
+
+
+@app.get("/api/p/<slug>/info")
+def link_info(slug: str):
+    link = _link(slug)
+    if not link:
+        return jsonify(error="Not found"), 404
+    return jsonify(source=SOURCES[link["source"]]["name"], label=link["label"],
+                   lookbackMinutes=LOOKBACK_MINUTES)
+
+
+@app.post("/api/p/<slug>/login")
+def link_login(slug: str):
+    link = _link(slug)
+    if not link:
+        return jsonify(error="Not found"), 404
+    token = (request.get_json(silent=True) or {}).get("token", "")
+    token = token.strip().upper() if isinstance(token, str) else ""
+    if not token or not hmac.compare_digest(token.encode(), link["token"].encode()):
+        time.sleep(1)
+        return jsonify(error="Invalid token"), 401
+    max_age = COOKIE_DAYS * 86400
+    exp = int(time.time()) + max_age
+    resp = jsonify(ok=True)
+    resp.set_cookie(_link_cookie_name(link), f"{exp}.{_link_mac(link, exp)}", max_age=max_age,
+                    httponly=True, samesite="Strict", secure=cookie_secure())
+    return resp
+
+
+@app.get("/api/p/<slug>/codes")
+def link_codes(slug: str):
+    link = _link(slug)
+    if not link:
+        return jsonify(error="Not found"), 404
+    bt = bearer_token()
+    if bt is not None:
+        if not bt or not hmac.compare_digest(bt.encode(), link["token"].encode()):
+            time.sleep(1)
+            return _unauthorized("invalid token")
+    elif not _link_authed(link):
+        return _unauthorized()
+    return _codes_response([link["source"]], None)
 
 
 # ---------------------------------------------------------------- admin console
@@ -410,7 +721,8 @@ def admin_logout():
 
 def _token_json(conn, r) -> dict:
     return {"id": r["id"], "token": r["token"], "label": r["label"], "createdAt": r["created_at"],
-            "emails": emails_for_token(conn, r["id"])}
+            "sources": token_sources(r), "emails": emails_for_token(conn, r["id"]),
+            "links": [x["slug"] for x in conn.execute("SELECT slug FROM links WHERE token_id = ? ORDER BY slug", (r["id"],))]}
 
 
 def _forwarder_json(r) -> dict:
@@ -450,10 +762,17 @@ def add_token():
 
 @app.patch("/api/admin/tokens/<int:tid>")
 @admin_required
-def rename_token(tid: int):
-    label = str((request.get_json(silent=True) or {}).get("label", "")).strip()[:100]
+def update_token(tid: int):
+    """Body: {"label": str} and/or {"sources": [source keys]} (main-page sources)."""
+    data = request.get_json(silent=True) or {}
     conn = db()
-    conn.execute("UPDATE tokens SET label = ? WHERE id = ?", (label, tid))
+    if "label" in data:
+        conn.execute("UPDATE tokens SET label = ? WHERE id = ?", (str(data["label"]).strip()[:100], tid))
+    if "sources" in data:
+        keys = data["sources"] if isinstance(data["sources"], list) else []
+        if not keys or any(k not in SOURCES for k in keys):
+            return jsonify(error="Pick at least one valid source"), 400
+        conn.execute("UPDATE tokens SET sources = ? WHERE id = ?", (",".join(k for k in SOURCES if k in keys), tid))
     conn.commit()
     row = conn.execute("SELECT * FROM tokens WHERE id = ?", (tid,)).fetchone()
     return (jsonify(_token_json(conn, row)), 200) if row else (jsonify(error="Not found"), 404)
@@ -482,6 +801,10 @@ def delete_token(tid: int):
     if emails:
         return jsonify(error=f"Token is still assigned to {len(emails)} email(s): "
                              + ", ".join(emails) + ". Reassign or delete them first."), 409
+    links = [r["slug"] for r in conn.execute("SELECT slug FROM links WHERE token_id = ?", (tid,))]
+    if links:
+        return jsonify(error="Token is still used by link(s): " + ", ".join("/p/" + x for x in links)
+                             + ". Change or delete them first."), 409
     conn.execute("DELETE FROM tokens WHERE id = ?", (tid,))
     conn.commit()
     return jsonify(ok=True)
@@ -550,6 +873,93 @@ def update_forwarder(fid: int):
 def delete_forwarder(fid: int):
     conn = db()
     conn.execute("DELETE FROM forwarders WHERE id = ?", (fid,))
+    conn.commit()
+    return jsonify(ok=True)
+
+
+# ---- sublinks
+def _link_json(r) -> dict:
+    return {"id": r["id"], "slug": r["slug"], "path": "/p/" + r["slug"], "source": r["source"],
+            "sourceName": SOURCES.get(r["source"], {}).get("name", r["source"]), "label": r["label"],
+            "tokenId": r["token_id"], "token": r["token"], "createdAt": r["created_at"]}
+
+
+_LINK_SELECT = "SELECT l.*, t.token FROM links l JOIN tokens t ON t.id = l.token_id"
+
+
+@app.get("/api/admin/sources")
+@admin_required
+def list_sources():
+    return jsonify(items=[{"key": k, "name": v["name"]} for k, v in SOURCES.items()])
+
+
+@app.get("/api/admin/links")
+@admin_required
+def list_links():
+    rows = db().execute(_LINK_SELECT + " ORDER BY l.created_at DESC").fetchall()
+    return jsonify(items=[_link_json(r) for r in rows])
+
+
+@app.post("/api/admin/links")
+@admin_required
+def add_link():
+    """Body: {slug? (blank = random), source, tokenId: <id> | "new", label?}"""
+    body = request.get_json(silent=True) or {}
+    slug = str(body.get("slug", "")).strip().lower() or "".join(
+        secrets.choice(string.ascii_lowercase + string.digits) for _ in range(8))
+    source = str(body.get("source", ""))
+    label = str(body.get("label", "")).strip()[:100]
+    if not SLUG_RE.match(slug):
+        return jsonify(error="Link name: lowercase letters, digits and '-' only (max 40)"), 400
+    if source not in SOURCES:
+        return jsonify(error="Unknown code source"), 400
+    conn = db()
+    if conn.execute("SELECT 1 FROM links WHERE slug = ?", (slug,)).fetchone():
+        return jsonify(error="That link name is already used"), 409
+    if body.get("tokenId") == "new":
+        tid = create_token(conn, label or ("link /p/" + slug))
+    else:
+        tid = _get_token_id(conn, body.get("tokenId"))
+        if tid is None:
+            return jsonify(error="Choose an existing token or generate a new one"), 400
+    lid = conn.execute("INSERT INTO links (slug, source, token_id, label, created_at) VALUES (?, ?, ?, ?, ?)",
+                       (slug, source, tid, label, now_iso())).lastrowid
+    conn.commit()
+    return jsonify(_link_json(conn.execute(_LINK_SELECT + " WHERE l.id = ?", (lid,)).fetchone())), 201
+
+
+@app.patch("/api/admin/links/<int:lid>")
+@admin_required
+def update_link(lid: int):
+    """Body: {tokenId?: <id> | "new", source?, label?}"""
+    body = request.get_json(silent=True) or {}
+    conn = db()
+    row = conn.execute("SELECT * FROM links WHERE id = ?", (lid,)).fetchone()
+    if not row:
+        return jsonify(error="Not found"), 404
+    if "tokenId" in body:
+        if body["tokenId"] == "new":
+            tid = create_token(conn, row["label"] or ("link /p/" + row["slug"]))
+        else:
+            tid = _get_token_id(conn, body["tokenId"])
+            if tid is None:
+                return jsonify(error="Unknown token"), 400
+        conn.execute("UPDATE links SET token_id = ? WHERE id = ?", (tid, lid))
+    if "source" in body:
+        if body["source"] not in SOURCES:
+            return jsonify(error="Unknown code source"), 400
+        conn.execute("UPDATE links SET source = ? WHERE id = ?", (body["source"], lid))
+    if "label" in body:
+        conn.execute("UPDATE links SET label = ? WHERE id = ?", (str(body["label"]).strip()[:100], lid))
+    conn.commit()
+    return jsonify(_link_json(conn.execute(_LINK_SELECT + " WHERE l.id = ?", (lid,)).fetchone()))
+
+
+@app.delete("/api/admin/links/<int:lid>")
+@admin_required
+def delete_link(lid: int):
+    conn = db()
+    conn.execute("DELETE FROM links WHERE id = ?", (lid,))
     conn.commit()
     return jsonify(ok=True)
 
